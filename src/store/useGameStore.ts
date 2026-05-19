@@ -109,8 +109,14 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (!walletAddress) return;
     const address = walletAddress.toLowerCase();
     try {
-      const current = get().playerStats;
-      const racesPlayed = (current?.races_played || 0) + 1;
+      const current = await supabaseService.getPlayerStats(address) || {
+        wallet_address: address,
+        high_score: 0,
+        gm_count: 0,
+        gn_count: 0,
+        races_played: 0,
+      };
+      const racesPlayed = current.races_played + 1;
       
       const updated = await supabaseService.updatePlayerStats(address, {
         races_played: racesPlayed
@@ -131,8 +137,14 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (!walletAddress) return;
     const address = walletAddress.toLowerCase();
     try {
-      const current = get().playerStats;
-      const currentHighScore = Math.max(current?.high_score || 0, finalScore);
+      const current = await supabaseService.getPlayerStats(address) || {
+        wallet_address: address,
+        high_score: 0,
+        gm_count: 0,
+        gn_count: 0,
+        races_played: 0,
+      };
+      const currentHighScore = Math.max(current.high_score, finalScore);
       
       const updated = await supabaseService.updatePlayerStats(address, {
         high_score: currentHighScore
@@ -140,7 +152,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       
       set({ 
         playerStats: updated,
-        highScore: currentHighScore
+        highScore: updated.high_score
       });
       
       await supabaseService.addActivity(address, 'SCORE_SUBMIT', finalScore);
@@ -157,11 +169,17 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (!walletAddress) return;
     const address = walletAddress.toLowerCase();
     try {
-      const current = get().playerStats;
-      const gms = (current?.gm_count || 0) + 1;
+      const current = await supabaseService.getPlayerStats(address) || {
+        wallet_address: address,
+        high_score: 0,
+        gm_count: 0,
+        gn_count: 0,
+        races_played: 0,
+      };
+      const gms = current.gm_count + 1;
       
       // Add +5 points to high score too!
-      const currentHighScore = (current?.high_score || 0) + 5;
+      const currentHighScore = current.high_score + 5;
 
       const updated = await supabaseService.updatePlayerStats(address, {
         gm_count: gms,
@@ -170,7 +188,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       set({ 
         playerStats: updated,
-        highScore: currentHighScore
+        highScore: updated.high_score
       });
 
       await supabaseService.addActivity(address, 'GM');
@@ -187,11 +205,17 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (!walletAddress) return;
     const address = walletAddress.toLowerCase();
     try {
-      const current = get().playerStats;
-      const gns = (current?.gn_count || 0) + 1;
+      const current = await supabaseService.getPlayerStats(address) || {
+        wallet_address: address,
+        high_score: 0,
+        gm_count: 0,
+        gn_count: 0,
+        races_played: 0,
+      };
+      const gns = current.gn_count + 1;
       
       // Add +5 points to high score too!
-      const currentHighScore = (current?.high_score || 0) + 5;
+      const currentHighScore = current.high_score + 5;
 
       const updated = await supabaseService.updatePlayerStats(address, {
         gn_count: gns,
@@ -201,7 +225,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       set({ 
         playerStats: updated,
-        highScore: currentHighScore
+        highScore: updated.high_score
       });
 
       await supabaseService.addActivity(address, 'GN');
@@ -218,10 +242,16 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (!walletAddress) return;
     const address = walletAddress.toLowerCase();
     try {
-      const current = get().playerStats;
+      const current = await supabaseService.getPlayerStats(address) || {
+        wallet_address: address,
+        high_score: 0,
+        gm_count: 0,
+        gn_count: 0,
+        races_played: 0,
+      };
       
       // Add +10 points
-      const currentHighScore = (current?.high_score || 0) + 10;
+      const currentHighScore = current.high_score + 10;
 
       const updated = await supabaseService.updatePlayerStats(address, {
         high_score: currentHighScore,
@@ -230,7 +260,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       set({ 
         playerStats: updated,
-        highScore: currentHighScore
+        highScore: updated.high_score
       });
 
       await supabaseService.addActivity(address, 'DAILY_CHECKIN');

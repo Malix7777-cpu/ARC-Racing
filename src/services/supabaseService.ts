@@ -3,11 +3,11 @@ import { createClient } from '@supabase/supabase-js';
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
-// Initialize Supabase only if credentials are provided
-const isSupabaseConfigured = !!(supabaseUrl && supabaseAnonKey);
-export const supabase = isSupabaseConfigured 
-  ? createClient(supabaseUrl, supabaseAnonKey) 
-  : null;
+// Fallback to placeholders to prevent Next.js build-time errors when env vars are missing.
+export const supabase = createClient(
+  supabaseUrl || 'https://placeholder.supabase.co',
+  supabaseAnonKey || 'placeholder-anon-key'
+);
 
 export interface PlayerStats {
   wallet_address: string;
@@ -27,81 +27,39 @@ export interface ActivityItem {
   created_at: string;
 }
 
-// Local Storage Fallback Helpers
-const LOCAL_PLAYERS_KEY = 'turbo_drift_players';
-const LOCAL_ACTIVITIES_KEY = 'turbo_drift_activities';
-
-function getLocalPlayers(): Record<string, PlayerStats> {
-  if (typeof window === 'undefined') return {};
-  const data = localStorage.getItem(LOCAL_PLAYERS_KEY);
-  return data ? JSON.parse(data) : {};
-}
-
-function saveLocalPlayers(players: Record<string, PlayerStats>) {
-  if (typeof window === 'undefined') return;
-  localStorage.setItem(LOCAL_PLAYERS_KEY, JSON.stringify(players));
-}
-
-function getLocalActivities(): ActivityItem[] {
-  if (typeof window === 'undefined') return [];
-  const data = localStorage.getItem(LOCAL_ACTIVITIES_KEY);
-  return data ? JSON.parse(data) : [];
-}
-
-function saveLocalActivities(activities: ActivityItem[]) {
-  if (typeof window === 'undefined') return;
-  localStorage.setItem(LOCAL_ACTIVITIES_KEY, JSON.stringify(activities));
-}
-
-// Service API
+// Service API implementing global leaderboard using Supabase
 export const supabaseService = {
-  isConfigured: () => isSupabaseConfigured,
+  isConfigured: () => !!(supabaseUrl && supabaseAnonKey),
 
   async getLeaderboard(): Promise<PlayerStats[]> {
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('players')
-          .select('*')
-          .order('high_score', { ascending: false })
-          .limit(10);
-        if (!error && data) return data as PlayerStats[];
-      } catch (err) {
-        console.warn('Supabase read failed, falling back to localStorage', err);
-      }
+    const { data, error } = await supabase
+      .from('players')
+      .select('wallet_address, high_score, gm_count, gn_count, races_played, last_gn_timestamp, last_checkin_timestamp')
+      .order('high_score', { ascending: false })
+      .limit(10);
+
+    if (error) {
+      console.error('Error fetching global leaderboard:', error);
+      return [];
     }
 
-    // Local Fallback
-    const players = getLocalPlayers();
-    return Object.values(players)
-      .sort((a, b) => b.high_score - a.high_score)
-      .slice(0, 10);
+    return (data || []) as PlayerStats[];
   },
 
   async getPlayerStats(walletAddress: string): Promise<PlayerStats | null> {
     const address = walletAddress.toLowerCase();
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('players')
-          .select('*')
-          .eq('wallet_address', address)
-          .single();
-        if (!error && data) return data as PlayerStats;
-      } catch (err) {
-        console.warn('Supabase fetch player stats failed, using localStorage', err);
-      }
+    const { data, error } = await supabase
+      .from('players')
+      .select('*')
+      .eq('wallet_address', address)
+      .maybeSingle();
+
+    if (error) {
+      console.error('Error fetching player stats from Supabase:', error);
+      return null;
     }
 
-    // Local Fallback
-    const players = getLocalPlayers();
-    return players[address] || {
-      wallet_address: address,
-      high_score: 0,
-      gm_count: 0,
-      gn_count: 0,
-      races_played: 0,
-    };
+    return data as PlayerStats | null;
   },
 
   async updatePlayerStats(
@@ -109,7 +67,11 @@ export const supabaseService = {
     updates: Partial<Omit<PlayerStats, 'wallet_address'>>
   ): Promise<PlayerStats> {
     const address = walletAddress.toLowerCase();
-    let currentStats = await this.getPlayerStats(address) || {
+
+    // 1. Fetch fresh player stats directly from Supabase
+    const currentStats = await this.getPlayerStats(address);
+
+    const baseStats = currentStats || {
       wallet_address: address,
       high_score: 0,
       gm_count: 0,
@@ -118,34 +80,29 @@ export const supabaseService = {
     };
 
     const newStats: PlayerStats = {
-      ...currentStats,
+      ...baseStats,
       ...updates,
-      wallet_address: address, // Ensure address is correct
+      wallet_address: address, // Ensure wallet address is correct
     };
 
-    // If new score is lower than high score, retain old high score
-    if (updates.high_score !== undefined && updates.high_score < currentStats.high_score) {
-      newStats.high_score = currentStats.high_score;
+    // 2. Only update score if the new score is higher
+    if (updates.high_score !== undefined && updates.high_score < baseStats.high_score) {
+      newStats.high_score = baseStats.high_score;
     }
 
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('players')
-          .upsert(newStats)
-          .select()
-          .single();
-        if (!error && data) return data as PlayerStats;
-      } catch (err) {
-        console.warn('Supabase upsert failed, saving to localStorage', err);
-      }
+    // 3. Upsert into Supabase
+    const { data, error } = await supabase
+      .from('players')
+      .upsert(newStats)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error updating player stats in Supabase:', error);
+      throw error;
     }
 
-    // Local Fallback
-    const players = getLocalPlayers();
-    players[address] = newStats;
-    saveLocalPlayers(players);
-    return newStats;
+    return data as PlayerStats;
   },
 
   async addActivity(
@@ -154,7 +111,7 @@ export const supabaseService = {
     score?: number
   ): Promise<ActivityItem> {
     const address = walletAddress.toLowerCase();
-    const newActivity: ActivityItem = {
+    const newActivity = {
       id: Math.random().toString(36).substring(2, 9),
       wallet_address: address,
       action_type: actionType,
@@ -162,43 +119,32 @@ export const supabaseService = {
       created_at: new Date().toISOString(),
     };
 
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('activities')
-          .insert(newActivity)
-          .select()
-          .single();
-        if (!error && data) return data as ActivityItem;
-      } catch (err) {
-        console.warn('Supabase insert activity failed, saving to localStorage', err);
-      }
+    const { data, error } = await supabase
+      .from('activities')
+      .insert(newActivity)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error adding activity in Supabase:', error);
+      throw error;
     }
 
-    // Local Fallback
-    const activities = getLocalActivities();
-    activities.unshift(newActivity); // Add to beginning
-    // Keep last 50 activities
-    if (activities.length > 50) activities.pop();
-    saveLocalActivities(activities);
-    return newActivity;
+    return data as ActivityItem;
   },
 
   async getActivityFeed(): Promise<ActivityItem[]> {
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('activities')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(20);
-        if (!error && data) return data as ActivityItem[];
-      } catch (err) {
-        console.warn('Supabase fetch activity failed, falling back to localStorage', err);
-      }
+    const { data, error } = await supabase
+      .from('activities')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    if (error) {
+      console.error('Error fetching global activity feed:', error);
+      return [];
     }
 
-    // Local Fallback
-    return getLocalActivities().slice(0, 20);
+    return (data || []) as ActivityItem[];
   }
 };
